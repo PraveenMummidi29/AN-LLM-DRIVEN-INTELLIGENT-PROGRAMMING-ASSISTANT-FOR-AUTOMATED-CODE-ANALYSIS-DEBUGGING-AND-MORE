@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: llm-assistant-backend
+    env: python
+    region: oregon 
+    buildCommand: "cd backend && pip install -r requirements.txt"
+    startCommand: "cd backend && uvicorn main:app --host 0.0.0.0 --port $PORT"
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.0 # Update if you use a different version
+      - key: GROQ_API_KEY
+        sync: false # You will paste this directly in the Render dashboard

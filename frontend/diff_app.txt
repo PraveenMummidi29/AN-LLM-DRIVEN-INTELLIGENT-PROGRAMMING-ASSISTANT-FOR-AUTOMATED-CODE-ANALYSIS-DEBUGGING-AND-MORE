@@ -1,0 +1,728 @@
+diff --git a/frontend/src/App.jsx b/frontend/src/App.jsx
+index 6aac363..9ab14d7 100644
+--- a/frontend/src/App.jsx
++++ b/frontend/src/App.jsx
+@@ -80,6 +80,7 @@ func main() {
+ function App({ initialUser = null }) {
+   const [currentView, setCurrentView] = useState('landing');
+   const [activeTab, setActiveTab] = useState('converter');
++
+   const [user, setUser] = useState(initialUser);
+   const [theme, setTheme] = useState('light');
+   const [showProfileMenu, setShowProfileMenu] = useState(false);
+@@ -96,24 +97,63 @@ function App({ initialUser = null }) {
+     return () => document.removeEventListener("mousedown", handleClickOutside);
+   }, []);
+ 
+-  // Shared Code State
+-  const [sourceCode, setSourceCode] = useState(DEFAULT_SNIPPETS['Python']);
++  // Shared Code State (one buffer per mode tab)
++  const [editorCode, setEditorCode] = useState(DEFAULT_SNIPPETS['Python']);
++  const [visualizerCode, setVisualizerCode] = useState(DEFAULT_SNIPPETS['Python']);
++  const [searchCode, setSearchCode] = useState(DEFAULT_SNIPPETS['Python']);
++  const [converterCode, setConverterCode] = useState(DEFAULT_SNIPPETS['Python']);
+   const [targetCode, setTargetCode] = useState('');
++  const [debuggerCode, setDebuggerCode] = useState(DEFAULT_SNIPPETS['Python']);
+   const [execLang, setExecLang] = useState('Python');
+ 
++  const getCodeForTab = useCallback((tab) => {
++    switch (tab) {
++      case 'editor': return editorCode;
++      case 'visualizer': return visualizerCode;
++      case 'search': return searchCode;
++      case 'converter': return converterCode;
++      case 'debugger': return debuggerCode;
++      default: return editorCode;
++    }
++  }, [editorCode, visualizerCode, searchCode, converterCode, debuggerCode]);
++
++  const setCodeForTab = useCallback((tab, value) => {
++    switch (tab) {
++      case 'editor': return setEditorCode(value);
++      case 'visualizer': return setVisualizerCode(value);
++      case 'search': return setSearchCode(value);
++      case 'converter': return setConverterCode(value);
++      case 'debugger': return setDebuggerCode(value);
++      default: return setEditorCode(value);
++    }
++  }, [setEditorCode, setVisualizerCode, setSearchCode, setConverterCode, setDebuggerCode]);
++
++  const [sourceCode, setSourceCode] = useState(() => getCodeForTab(activeTab));
++
++  // Keep the current editable buffer in sync with the active tab
++  useEffect(() => {
++    setSourceCode(getCodeForTab(activeTab));
++  }, [activeTab, getCodeForTab]);
++
++  const handleSourceCodeChange = (value) => {
++    setSourceCode(value);
++    setCodeForTab(activeTab, value);
++  };
++
+   const handleLanguageChange = (lang) => {
+     setExecLang(lang);
+ 
+-    // Normalize strings to ignore whitespace differences when comparing
++    // If user is still on the auto-generated starter snippet, swap to the new language.
+     const normalize = (code) => code.replace(/\s+/g, '');
+-    const normalizedSource = normalize(sourceCode);
++    const normalizedSource = normalize(getCodeForTab(activeTab));
+     const isDefaultOrEmpty = !normalizedSource || Object.values(DEFAULT_SNIPPETS).some(snippet => normalize(snippet) === normalizedSource);
+ 
+     if (isDefaultOrEmpty) {
+-      setSourceCode(DEFAULT_SNIPPETS[lang] || '');
++      handleSourceCodeChange(DEFAULT_SNIPPETS[lang] || '');
+     }
+ 
+     setOutput(''); // clear output on language switch
++    setExecInput(''); // clear any pre-filled input for the new language
+     setVisualizerUrl(''); // clear visualizer
+     setIsVisualizing(false); // clear visualizing loading state
+     setVizTrace(null); // clear trace data if generated
+@@ -122,18 +162,23 @@ function App({ initialUser = null }) {
+     setShowVizEditor(true); // show editor again
+   };
+ 
+-  // Compiler State
+-  const [output, setOutput] = useState('');
++  // Compiler / Interactive Terminal State
++  const [output, setOutput] = useState(''); // kept for debugger integration
+   const [isError, setIsError] = useState(false);
+   const [isExecuting, setIsExecuting] = useState(false);
++  const [terminalLines, setTerminalLines] = useState([]);
++  const [waitingForInput, setWaitingForInput] = useState(false);
++  const [terminalInput, setTerminalInput] = useState('');
++  const [execInput, setExecInput] = useState('');
++  const wsRef = useRef(null);
++  const terminalEndRef = useRef(null);
+ 
+   // Visualizer State
+   const [visualizerUrl, setVisualizerUrl] = useState('');
+   const [isVisualizing, setIsVisualizing] = useState(false);
+   const [vizError, setVizError] = useState('');
+   const [showVizEditor, setShowVizEditor] = useState(true);
+-  const [vizTrace, setVizTrace] = useState(null);
+-  const [vizStep, setVizStep] = useState(0);
++
+ 
+   // Search State
+   const [searchQuery, setSearchQuery] = useState('');
+@@ -185,7 +230,7 @@ function App({ initialUser = null }) {
+   const [sourceLang, setSourceLang] = useState('Python');
+   const [targetLang, setTargetLang] = useState('Go');
+   const [isTranslating, setIsTranslating] = useState(false);
+-  const [fidelity, setFidelity] = useState('Idiomatic');
++  const [fidelity, setFidelity] = useState('Natural');
+ 
+   // Debugger State
+   const [debugCode, setDebugCode] = useState('');
+@@ -197,9 +242,6 @@ function App({ initialUser = null }) {
+   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+   const [currentThreadId, setCurrentThreadId] = useState(() => crypto.randomUUID());
+ 
+-  // Filter history for only searching to show in the search sidebar
+-  const searchHistory = history.filter(item => item.action_type === 'search');
+-
+   // Toast / Inline Alert State
+   const [toast, setToast] = useState(null); // { msg, type, onSkip? }
+   const showToast = (msg, type = 'warn', onSkip = null, duration = 5000) => {
+@@ -211,57 +253,100 @@ function App({ initialUser = null }) {
+ 
+   useEffect(() => {
+     // Load history when tab is history OR search (for the sidebar)
++    const loadHistory = async () => {
++      if (!user) return;
++      setIsLoadingHistory(true);
++      try {
++        const res = await fetch(`${API_URL}/user/${user.id}/history`);
++        const data = await res.json();
++        if (data.history) setHistory(data.history);
++      } catch (err) {
++        console.error("Failed to load history", err);
++      } finally {
++        setIsLoadingHistory(false);
++      }
++    };
++
+     if ((activeTab === 'history' || activeTab === 'search') && user) {
+       loadHistory();
+     }
+-  }, [activeTab, user]);
++  }, [activeTab, user, API_URL]);
+ 
+   useEffect(() => {
+     document.documentElement.setAttribute('data-theme', theme);
+     document.body.setAttribute('data-theme', theme);
+   }, [theme]);
+ 
+-  const loadHistory = async () => {
+-    if (!user) return;
+-    setIsLoadingHistory(true);
+-    try {
+-      const res = await fetch(`${API_URL}/user/${user.id}/history`);
+-      const data = await res.json();
+-      if (data.history) setHistory(data.history);
+-    } catch (err) {
+-      console.error("Failed to load history", err);
+-    } finally {
+-      setIsLoadingHistory(false);
+-    }
+-  };
+-
+-  // ── Code execution ──────────────────────────────────────────────────────────
++  // ── Code execution (WebSocket interactive terminal) ────────────────────────
+   const handleRunCode = async () => {
+     if (!sourceCode.trim()) {
+       showToast('Please write some code before running.', 'warn');
+       return;
+     }
+-    setOutput('Executing code...');
+-    setIsExecuting(true);
++
++    setTerminalLines([]);
++    setOutput('');
+     setIsError(false);
++    setIsExecuting(true);
++
+     try {
+-      const response = await fetch(`${API_URL}/execute`, {
++      const langKey = execLang.toLowerCase();
++      const inputCheckRes = await fetch(`${API_URL}/analyze-input`, {
+         method: 'POST',
+         headers: { 'Content-Type': 'application/json' },
+-        body: JSON.stringify({ code: sourceCode, language: execLang.toLowerCase(), user_id: user?.id }),
++        body: JSON.stringify({ code: sourceCode, language: langKey }),
+       });
++      const inputCheckData = await inputCheckRes.json();
++
++      if (inputCheckData.requires_input && !execInput.trim()) {
++        setIsExecuting(false);
++        showToast('Your code appears to read input. Please provide input lines in the Standard Input (stdin) box below before running.', 'error');
++        return;
++      }
++    } catch (e) {
++      console.error("Failed to analyze input requirements", e);
++      // Proceed without blocking if the check fails
++    }
++
++    try {
++      const response = await fetch(`${API_URL}/execute`, {
++        method: 'POST',
++        headers: {
++          'Content-Type': 'application/json',
++        },
++        body: JSON.stringify({
++          code: sourceCode,
++          language: execLang.toLowerCase(),
++          user_id: user?.id,
++          stdin: execInput
++        }),
++      });
++
+       const data = await response.json();
+-      if (data.error) { setOutput(`Error: ${data.error}`); setIsError(true); }
+-      else {
++
++      if (data.error) {
++        setIsError(true);
++        setTerminalLines([{ type: 'stderr', text: data.error }]);
++        setOutput(data.error);
++      } else {
++        setTerminalLines([{ type: 'stdout', text: data.output }]);
+         setOutput(data.output);
+-        if (data.output?.includes('Error') || data.output?.includes('Traceback')) setIsError(true);
+       }
+     } catch (err) {
+-      setOutput(`Network Error: ${err.message}`);
+       setIsError(true);
+-    } finally { setIsExecuting(false); }
++      setTerminalLines([{ type: 'stderr', text: `Execution failed: ${err.message}` }]);
++    } finally {
++      setIsExecuting(false);
++    }
+   };
+ 
++  // Auto-scroll terminal to bottom
++  useEffect(() => {
++    if (terminalEndRef.current) {
++      terminalEndRef.current.scrollIntoView({ behavior: 'smooth' });
++    }
++  }, [terminalLines]);
++
+   // ── Translator ──────────────────────────────────────────────────────────────
+   const handleTranslate = async () => {
+     if (!sourceCode.trim()) {
+@@ -319,9 +404,30 @@ function App({ initialUser = null }) {
+       showToast('Please paste some code before generating a trace.', 'warn');
+       return;
+     }
++
++    const langKey = execLang.toLowerCase();
++
+     setVizError('');
+     setIsVisualizing(true);
+ 
++    try {
++      const inputCheckRes = await fetch(`${API_URL}/analyze-input`, {
++        method: 'POST',
++        headers: { 'Content-Type': 'application/json' },
++        body: JSON.stringify({ code: sourceCode, language: langKey }),
++      });
++      const inputCheckData = await inputCheckRes.json();
++
++      if (inputCheckData.requires_input && !execInput.trim()) {
++        setIsVisualizing(false);
++        showToast('Your code appears to read input. Please provide input lines in the Input Prompts box before generating a trace.', 'error');
++        return;
++      }
++    } catch (e) {
++      console.error("Failed to analyze input requirements", e);
++      // Proceed without blocking if the check fails
++    }
++
+     if (user) {
+       try {
+         await fetch(`${API_URL}/visualize`, {
+@@ -344,7 +450,6 @@ function App({ initialUser = null }) {
+         'cpp': 'cpp_gcc9.3.0'
+       };
+ 
+-      const langKey = execLang.toLowerCase();
+       let pyVal = pyMap[langKey];
+       let codeToVisualize = sourceCode;
+ 
+@@ -362,11 +467,13 @@ function App({ initialUser = null }) {
+       }
+ 
+       if (!pyVal) {
+-        setVizError(`Language '${execLang}' is not currently supported for execution traces. Supported languages: Python, JavaScript, TypeScript, Java, C, C++`);
++        setVizError(`Language '${execLang}' is not supported by the official Python Tutor visualizer. Supported languages: Python, JavaScript, TypeScript, Java, C, C++`);
+         setVisualizerUrl('');
+       } else {
+         const encodedCode = encodeURIComponent(codeToVisualize);
+-        const url = `https://pythontutor.com/iframe-embed.html#code=${encodedCode}&cumulative=false&curInstr=0&heapPrimitives=nevernest&origin=opt-frontend.js&py=${pyVal}&rawInputLstJSON=%5B%5D&textReferences=false&editCodeDisabled=true`;
++        const inputList = execInput ? execInput.split('\n').filter(Boolean) : [];
++        const encodedInput = encodeURIComponent(JSON.stringify(inputList));
++        const url = `https://pythontutor.com/iframe-embed.html#code=${encodedCode}&cumulative=false&curInstr=0&heapPrimitives=nevernest&origin=opt-frontend.js&py=${pyVal}&rawInputLstJSON=${encodedInput}&textReferences=false&editCodeDisabled=true`;
+         setVisualizerUrl(url);
+         setShowVizEditor(false);
+       }
+@@ -589,15 +696,15 @@ function App({ initialUser = null }) {
+           </div>
+         </aside>
+ 
+-        <section className="tool-area" style={{ padding: '30px 40px' }}>
++        <section className="tool-area" style={{ padding: '24px 32px' }}>
+ 
+           {/* ═══ CONVERTER TAB ═══════════════════════════════════════════════ */}
+           {activeTab === 'converter' && (
+-            <div className="fade-in" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
++            <div className="fade-in" style={{ display: 'flex', flexDirection: 'column', minHeight: 'calc(100vh - 160px)' }}>
+               <div className="tool-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                 <div>
+                   <h1 className="tool-title">Code Converter</h1>
+-                  <p className="tool-desc">Translate source logic between languages with context-aware fidelity.</p>
++                  <p className="tool-desc">Translate source logic between languages with a smart conversion mode.</p>
+                 </div>
+                 <div className="tool-actions">
+                   <button className="btn-primary" onClick={handleTranslate} disabled={isTranslating}>
+@@ -605,7 +712,7 @@ function App({ initialUser = null }) {
+                   </button>
+                 </div>
+               </div>
+-              <div className="converter-layout">
++              <div className="converter-layout" style={{ flex: 1, minHeight: '500px' }}>
+                 <div className="code-pane" style={{ flex: 1 }}>
+                   <div className="pane-header">
+                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+@@ -640,17 +747,18 @@ function App({ initialUser = null }) {
+                   <div className="bridge-icon">⇄</div>
+                   <div className="bridge-title">LOGIC BRIDGE</div>
+                   <div className="fidelity-control">
+-                    <div className="fidelity-header"><span>CONVERSION FIDELITY</span><span className="fidelity-badge">{fidelity}</span></div>
+-                    <div className="fidelity-slider"><div className="slider-thumb" style={{ left: fidelity === 'Syntax' ? '0%' : fidelity === 'Structural' ? '50%' : '100%' }}></div></div>
++                    <div className="fidelity-header"><span>CONVERSION MODE</span><span className="fidelity-badge">{fidelity}</span></div>
++                    <div className="fidelity-slider">
++                      <div className="slider-thumb" style={{ left: fidelity === 'Literal' ? '0%' : '100%' }} />
++                    </div>
+                     <div className="fidelity-labels">
+-                      <span style={{ cursor: 'pointer' }} onClick={() => setFidelity('Syntax')}>Syntax</span>
+-                      <span style={{ cursor: 'pointer' }} onClick={() => setFidelity('Structural')}>Structural</span>
+-                      <span style={{ cursor: 'pointer' }} onClick={() => setFidelity('Idiomatic')}>Idiomatic</span>
++                      <span style={{ cursor: 'pointer' }} onClick={() => setFidelity('Literal')}>Literal</span>
++                      <span style={{ cursor: 'pointer' }} onClick={() => setFidelity('Natural')}>Natural</span>
+                     </div>
+                   </div>
+                   <div style={{ width: '100%', height: '1px', borderTop: '1px dashed var(--border-color)', margin: '20px 0' }}></div>
+                   <button className="btn-reconvert" onClick={handleTranslate} disabled={isTranslating}>↻ Re-convert</button>
+-                  <p className="bridge-desc">AI will attempt an idiomatic rewrite for {targetLang.toLowerCase()}.</p>
++                  <p className="bridge-desc">AI will attempt a {fidelity === 'Literal' ? 'literal, structure-preserving' : 'natural and readable'} rewrite for {targetLang.toLowerCase()}.</p>
+                 </div>
+                 <div className="code-pane" style={{ flex: 1 }}>
+                   <div className="pane-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+@@ -686,15 +794,15 @@ function App({ initialUser = null }) {
+ 
+           {/* ═══ SEARCH TAB ══════════════════════════════════════════════════ */}
+           {activeTab === 'search' && (
+-            <div className="fade-in" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
++            <div className="fade-in" style={{ display: 'flex', flexDirection: 'column', minHeight: 'calc(100vh - 160px)' }}>
+               <div className="tool-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                 <div>
+-                  <h1 className="tool-title">Intelligent Search</h1>
++                  <h1 className="tool-title">AI Chat</h1>
+                   <p className="tool-desc">Ask questions about your codebase, patterns, or get implementation help.</p>
+                 </div>
+               </div>
+-              <div style={{ display: 'flex', gap: '20px', flex: 1, minHeight: 0, paddingBottom: '20px' }}>
+-                <div className="code-pane" style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
++              <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, paddingBottom: '20px' }}>
++                <div className="code-pane" style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minHeight: '500px' }}>
+                   <div className="pane-header">
+                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                       <div className="mac-controls">
+@@ -702,20 +810,7 @@ function App({ initialUser = null }) {
+                         <span className="mac-dot minimize"></span>
+                         <span className="mac-dot maximize"></span>
+                       </div>
+-                      <span className="pane-title">Context Code (Optional)</span>
+-                    </div>
+-                  </div>
+-                  <textarea className="code-editor-area" value={sourceCode} onChange={e => setSourceCode(e.target.value)} placeholder="Paste context code here..." style={{ flex: 1, padding: '15px' }} />
+-                </div>
+-                <div className="code-pane" style={{ flex: 1.5, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+-                  <div className="pane-header">
+-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+-                      <div className="mac-controls">
+-                        <span className="mac-dot close"></span>
+-                        <span className="mac-dot minimize"></span>
+-                        <span className="mac-dot maximize"></span>
+-                      </div>
+-                      <span className="pane-title">Chat & Search Query</span>
++                      <span className="pane-title">AI Assistant</span>
+                     </div>
+                   </div>
+                   <div className="markdown-body" ref={chatContainerRef} style={{ flex: 1, overflowY: 'auto', padding: '20px', background: 'var(--bg-secondary)', fontSize: '0.9rem', lineHeight: '1.6', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+@@ -782,20 +877,29 @@ function App({ initialUser = null }) {
+ 
+           {/* ═══ EDITOR TAB ══════════════════════════════════════════════════ */}
+           {activeTab === 'editor' && (
+-            <div className="fade-in" style={{ display: 'flex', flexDirection: 'column', height: '100%', flex: 1 }}>
++            <div className="fade-in" style={{ display: 'flex', flexDirection: 'column', minHeight: 'calc(100vh - 160px)' }}>
+               <div className="tool-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                 <div>
+                   <h1 className="tool-title">Code Execution Engine</h1>
+-                  <p className="tool-desc">Write, test, and execute code in isolated sandboxes.</p>
++                  <p className="tool-desc">Write, test, and execute code in isolated sandboxes. Supports live interactive input.</p>
+                 </div>
+                 <div className="tool-actions">
++                  {isExecuting && (
++                    <button
++                      onClick={() => { if (wsRef.current) { wsRef.current.close(); wsRef.current = null; } setIsExecuting(false); setWaitingForInput(false); setTerminalLines(prev => [...prev, { type: 'system', text: '\n[Execution cancelled]' }]); }}
++                      style={{ background: 'var(--error-banner-bg)', color: 'var(--error)', border: '1px solid var(--error-banner-border)', borderRadius: '8px', padding: '8px 18px', fontWeight: 600, cursor: 'pointer', fontSize: '0.875rem', marginRight: '8px' }}
++                    >
++                      ■ Stop
++                    </button>
++                  )}
+                   <button className="btn-primary" onClick={handleRunCode} disabled={isExecuting}>
+                     {isExecuting ? <><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ animation: 'spin 1s linear infinite' }}><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line></svg> Running...</> : '▶ Run Code'}
+                   </button>
+                 </div>
+               </div>
+-              <div style={{ display: 'flex', gap: '20px', flex: 1, flexDirection: 'column', paddingBottom: '20px' }}>
+-                <div className="code-pane" style={{ flex: 2, display: 'flex', flexDirection: 'column' }}>
++              <div style={{ display: 'flex', gap: '20px', flexDirection: 'column', paddingBottom: '20px' }}>
++                {/* Code Editor Pane */}
++                <div className="code-pane" style={{ display: 'flex', flexDirection: 'column', minHeight: '360px' }}>
+                   <div className="pane-header">
+                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                       <div className="mac-controls">
+@@ -803,20 +907,22 @@ function App({ initialUser = null }) {
+                         <span className="mac-dot minimize"></span>
+                         <span className="mac-dot maximize"></span>
+                       </div>
+-                      <span className="pane-title">Source Input</span>
++                      <span className="pane-title">Source Code</span>
+                     </div>
+                     <div className="viz-lang-tabs">
+                       <select className="viz-lang-tab" value={execLang} onChange={(e) => handleLanguageChange(e.target.value)}>
+-                        {['Python', 'JavaScript', 'TypeScript', 'Go', 'Rust', 'Java', 'C', 'C++'].map(l => (
++                        {['Python', 'JavaScript', 'TypeScript', 'Go', 'Rust', 'Java'].map(l => (
+                           <option key={l} value={l}>{l}</option>
+                         ))}
+                       </select>
+                     </div>
+                   </div>
+                   <textarea className="code-editor-area" value={sourceCode} onChange={e => setSourceCode(e.target.value)}
+-                    placeholder={`Write your ${execLang} code here...`} spellCheck="false" style={{ flex: 1, padding: '20px' }} />
++                    placeholder={`Write your ${execLang} code here...`} spellCheck="false" style={{ minHeight: '300px', padding: '20px' }} />
+                 </div>
+-                <div className="code-pane" style={{ flex: 1, display: 'flex', flexDirection: 'column', background: 'var(--bg-secondary)' }}>
++
++                {/* Interactive Terminal Pane */}
++                <div className="code-pane" style={{ display: 'flex', flexDirection: 'column', background: 'var(--bg-secondary)', minHeight: '420px' }}>
+                   <div className="pane-header" style={{ background: 'var(--bg-tertiary)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                       <div className="mac-controls">
+@@ -824,43 +930,110 @@ function App({ initialUser = null }) {
+                         <span className="mac-dot minimize"></span>
+                         <span className="mac-dot maximize"></span>
+                       </div>
+-                      <span className="pane-title" style={{ color: isError ? 'var(--error)' : 'var(--text-secondary)' }}>Execution Output</span>
++                      <span className="pane-title" style={{ color: isError ? 'var(--error)' : 'var(--text-secondary)' }}>
++                        {isExecuting ? '⚡ Running...' : 'Execution Terminal'}
++                      </span>
++                      {isExecuting && (
++                        <span style={{ fontSize: '0.72rem', background: '#3b82f622', color: '#3b82f6', border: '1px solid #3b82f655', borderRadius: '4px', padding: '2px 8px', fontWeight: 600 }}>⏳ Executing via Judge0 API...</span>
++                      )}
+                     </div>
+                     <div style={{ display: 'flex', gap: '8px' }}>
+                       {isError && output && (
+                         <button
+-                          onClick={() => {
+-                            setActiveTab('debugger');
+-                            setDebugCode(sourceCode);
+-                            setErrorMessage(output);
+-                          }}
++                          onClick={() => { setActiveTab('debugger'); setDebugCode(sourceCode); setErrorMessage(output); }}
+                           style={{ background: 'var(--error-banner-bg)', color: 'var(--error)', border: '1px solid var(--error-banner-border)', borderRadius: '4px', padding: '4px 10px', fontSize: '0.75rem', fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}
+                         >
+                           🐞 Debug this Error
+                         </button>
+                       )}
+-                      {output && (
++                      {terminalLines.length > 0 && (
+                         <button
+-                          onClick={() => copyToClipboard(output)}
++                          onClick={() => copyToClipboard(terminalLines.map(l => l.text).join(''))}
+                           style={{ background: 'transparent', color: '#64748b', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '4px 10px', fontSize: '0.75rem', cursor: 'pointer' }}
+                         >
+                           📋 Copy
+                         </button>
+                       )}
++                      {terminalLines.length > 0 && !isExecuting && (
++                        <button
++                          onClick={() => { setTerminalLines([]); setIsError(false); setOutput(''); }}
++                          style={{ background: 'transparent', color: '#64748b', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '4px 10px', fontSize: '0.75rem', cursor: 'pointer' }}
++                        >
++                          🗑 Clear
++                        </button>
++                      )}
+                     </div>
+                   </div>
+-                  <div className="execution-terminal" style={{ margin: 0, flex: 1, border: 'none', borderRadius: 0, overflowY: 'auto', background: 'transparent', padding: '0', display: 'flex', flexDirection: 'column' }}>
+-                    {output && !isExecuting ? (
+-                      <pre style={{ margin: 0, padding: '20px', whiteSpace: 'pre-wrap', fontFamily: '"Fira Code", monospace', fontSize: '0.9rem', color: isError ? 'var(--error)' : 'inherit' }}>
+-                        {output}
+-                      </pre>
+-                    ) : (
+-                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', opacity: 0.8, padding: '20px', paddingTop: '40px', textAlign: 'center', overflow: 'visible' }}>
+-                        <img src={undrawExecute} alt="Execute Code" style={{ width: '120px', marginBottom: '16px', filter: 'drop-shadow(0 10px 15px rgba(27, 111, 235, 0.1))', animation: 'float 6s ease-in-out infinite' }} />
+-                        <span style={{ color: 'var(--text-secondary)', fontSize: '0.95rem', fontWeight: 600 }}>Execution Terminal</span>
+-                        <span style={{ color: '#94a3b8', fontSize: '0.85rem', marginTop: '4px' }}>Click Run Code to see output here</span>
++
++                  {/* Terminal Output Area */}
++                  <div
++                    style={{
++                      overflowY: 'auto', fontFamily: '"Fira Code", monospace',
++                      fontSize: '0.88rem', padding: '14px 18px', lineHeight: 1.6,
++                      background: 'var(--bg-secondary)', display: 'flex', flexDirection: 'column',
++                      minHeight: '160px', maxHeight: '240px'
++                    }}
++                  >
++                    {terminalLines.length === 0 && !isExecuting ? (
++                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', opacity: 0.8, textAlign: 'center' }}>
++                        <img src={undrawExecute} alt="Execute Code" style={{ width: '100px', marginBottom: '14px', filter: 'drop-shadow(0 10px 15px rgba(27, 111, 235, 0.1))', animation: 'float 6s ease-in-out infinite' }} />
++                        <span style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', fontWeight: 600 }}>Interactive Terminal</span>
++                        <span style={{ color: '#94a3b8', fontSize: '0.8rem', marginTop: '4px' }}>Click Run Code — live output + interactive input supported</span>
+                       </div>
++                    ) : (
++                      <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
++                        {terminalLines.map((line, i) => (
++                          <span
++                            key={i}
++                            style={{
++                              color: line.type === 'stderr'
++                                ? 'var(--error, #ef4444)'
++                                : line.type === 'input'
++                                  ? 'var(--accent-primary, #3b82f6)'
++                                  : line.type === 'system'
++                                    ? '#94a3b8'
++                                    : 'inherit'
++                            }}
++                          >{line.text}</span>
++                        ))}
++                        {isExecuting && !waitingForInput && (
++                          <span style={{ animation: 'pulse 1s infinite', color: 'var(--text-secondary)' }}>▌</span>
++                        )}
++                      </pre>
+                     )}
++                    <div ref={terminalEndRef} />
++                  </div>
++
++                  {/* Standard Input area for REST execution */}
++                  <div style={{
++                    display: 'flex', flexDirection: 'column', gap: '8px',
++                    padding: '16px 18px', borderTop: '1px solid var(--border-color)',
++                    background: 'var(--bg-tertiary)'
++                  }}>
++                    <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', fontFamily: '"Plus Jakarta Sans", sans-serif', fontWeight: 600, letterSpacing: '0.5px' }}>
++                      STANDARD INPUT (STDIN)
++                    </span>
++                    <textarea
++                      value={execInput}
++                      onChange={e => setExecInput(e.target.value)}
++                      placeholder="Type any optional inputs here before running..."
++                      style={{
++                        background: 'var(--bg-primary)',
++                        border: '1px solid var(--border-color)',
++                        outline: 'none',
++                        fontFamily: '"Fira Code", monospace',
++                        fontSize: '0.85rem',
++                        padding: '12px',
++                        color: 'var(--text-primary)',
++                        borderRadius: '6px',
++                        resize: 'vertical',
++                        minHeight: '80px',
++                        lineHeight: 1.5,
++                        boxShadow: 'inset 0 2px 4px rgba(0,0,0,0.02)'
++                      }}
++                      onFocus={(e) => { e.target.style.borderColor = 'var(--accent-primary)'; e.target.style.boxShadow = '0 0 0 2px rgba(27, 111, 235, 0.2)'; }}
++                      onBlur={(e) => { e.target.style.borderColor = 'var(--border-color)'; e.target.style.boxShadow = 'inset 0 2px 4px rgba(0,0,0,0.02)'; }}
++                    />
+                   </div>
+                 </div>
+               </div>
+@@ -869,7 +1042,7 @@ function App({ initialUser = null }) {
+ 
+           {/* ═══ VISUALIZER TAB ══════════════════════════════════════════════ */}
+           {activeTab === 'visualizer' && (
+-            <div className="fade-in viz-container-premium" style={{ display: 'flex', flexDirection: 'column', height: '100%', flex: 1, padding: '20px 32px' }}>
++            <div className="fade-in viz-container-premium" style={{ display: 'flex', flexDirection: 'column', minHeight: 'calc(100vh - 160px)', padding: '0 0 20px 0' }}>
+               {/* Header row */}
+               <div className="tool-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                 <div>
+@@ -911,7 +1084,7 @@ function App({ initialUser = null }) {
+               </div>
+ 
+               {/* Main split: code left | visualizer right */}
+-              <div style={{ display: 'flex', gap: '24px', flex: 1, minHeight: 0, paddingBottom: '15px' }}>
++              <div style={{ display: 'flex', gap: '24px', flex: 1, minHeight: '520px', paddingBottom: '15px' }}>
+ 
+                 {/* ── Left: Code + Controls ── */}
+                 <div className="viz-glass-pane" style={{
+@@ -942,6 +1115,20 @@ function App({ initialUser = null }) {
+                     spellCheck="false"
+                     style={{ flex: 1, padding: '24px', outline: 'none' }}
+                   />
++                  {/* Standard Input Section */}
++                  <div className="viz-pane-header" style={{ borderTop: '1px solid var(--border-color)', borderBottom: 'none' }}>
++                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
++                      <span className="viz-pane-title" style={{ fontSize: '0.8rem' }}>Input Prompts (optional)</span>
++                    </div>
++                  </div>
++                  <textarea
++                    className="code-editor-area"
++                    value={execInput}
++                    onChange={e => setExecInput(e.target.value)}
++                    placeholder="Enter inputs to pre-feed input() calls (one per line)"
++                    spellCheck="false"
++                    style={{ flex: 0.3, minHeight: '80px', padding: '12px 24px', fontSize: '0.85rem', outline: 'none' }}
++                  />
+                 </div>
+ 
+                 {/* ── Right: Python Tutor Iframe ── */}
+@@ -997,11 +1184,11 @@ function App({ initialUser = null }) {
+                                 ← Edit Code
+                               </button>
+                             )}
+-                            <span style={{ fontSize: '0.72rem', fontFamily: 'monospace', color: 'var(--text-secondary)', background: 'var(--bg-tertiary)', padding: '2px 8px', borderRadius: '10px', border: '1px solid var(--border-color)' }}>Execution Engine</span>
++                            <span style={{ fontSize: '0.72rem', fontFamily: 'monospace', color: 'var(--text-secondary)', background: 'var(--bg-tertiary)', padding: '2px 8px', borderRadius: '10px', border: '1px solid var(--border-color)' }}>via pythontutor.com</span>
+                           </div>
+                         </div>
+                         {/* Iframe */}
+-                        <div style={{ position: 'absolute', top: '38px', left: 0, right: 0, bottom: 0, overflow: 'hidden', background: 'var(--bg-primary)' }}>
++                        <div style={{ position: 'absolute', top: '38px', left: 0, right: 0, bottom: 0, overflow: 'hidden' }}>
+                           <iframe
+                             src={visualizerUrl}
+                             style={{
+@@ -1011,31 +1198,9 @@ function App({ initialUser = null }) {
+                               filter: 'var(--visualizer-filter)',
+                               transition: 'filter 0.3s'
+                             }}
+-                            title="Code Execution Visualizer"
++                            title="Python Tutor Visualizer"
+                             sandbox="allow-scripts allow-same-origin"
+                           />
+-                          {/* Mask over "Edit Code & Get AI Help" (middle left) */}
+-                          <div style={{
+-                            position: 'absolute',
+-                            bottom: '105px',
+-                            left: '0',
+-                            width: '450px',
+-                            height: '35px',
+-                            background: 'var(--bg-primary)',
+-                            zIndex: 10,
+-                            pointerEvents: 'none'
+-                          }}></div>
+-                          {/* Mask over "Visualized with pythontutor.com" (bottom left) */}
+-                          <div style={{
+-                            position: 'absolute',
+-                            bottom: '0',
+-                            left: '0',
+-                            width: '500px',
+-                            height: '45px',
+-                            background: 'var(--bg-primary)',
+-                            zIndex: 10,
+-                            pointerEvents: 'none'
+-                          }}></div>
+                         </div>
+                       </>
+                     ) : (
+@@ -1060,7 +1225,7 @@ function App({ initialUser = null }) {
+ 
+           {/* ═══ DEBUGGER TAB ════════════════════════════════════════════════ */}
+           {activeTab === 'debugger' && (
+-            <div className="fade-in viz-container-premium" style={{ display: 'flex', flexDirection: 'column', height: '100%', flex: 1, padding: '30px 40px' }}>
++            <div className="fade-in viz-container-premium" style={{ display: 'flex', flexDirection: 'column', minHeight: 'calc(100vh - 160px)', padding: '30px 40px' }}>
+               {/* Header row */}
+               <div className="tool-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', position: 'relative', zIndex: 1 }}>
+                 <div>
+@@ -1084,7 +1249,7 @@ function App({ initialUser = null }) {
+               </div>
+ 
+               {/* Main split: Input Left | Explanation Right */}
+-              <div style={{ display: 'flex', gap: '24px', flex: 1, minHeight: 0, paddingBottom: '15px' }}>
++              <div style={{ display: 'flex', gap: '24px', flex: 1, minHeight: '520px', paddingBottom: '15px' }}>
+ 
+                 {/* ── Left: Source + Error Input ── */}
+                 <div className="viz-glass-pane" style={{
+@@ -1206,12 +1371,12 @@ function App({ initialUser = null }) {
+ 
+           {/* ═══ HISTORY TAB ═════════════════════════════════════════════════ */}
+           {activeTab === 'history' && (
+-            <div className="fade-in" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
++            <div className="fade-in" style={{ display: 'flex', flexDirection: 'column', minHeight: 'calc(100vh - 160px)' }}>
+               <div className="tool-header">
+                 <h1 className="tool-title">Activity History</h1>
+                 <p className="tool-desc">Review your past executions and searches.</p>
+               </div>
+-              <div style={{ flex: 1, overflowY: 'auto', background: 'var(--bg-secondary)', borderRadius: '8px', border: '1px solid var(--border-color)', padding: '20px' }}>
++              <div style={{ flex: 1, minHeight: '400px', overflowY: 'auto', background: 'var(--bg-secondary)', borderRadius: '8px', border: '1px solid var(--border-color)', padding: '20px' }}>
+                 {!user ? (
+                   <div className="viz-empty-state" style={{ height: '100%', border: 'none' }}>
+                     <h3 style={{ color: 'var(--text-primary)' }}>Sign in Required</h3>
+@@ -1249,12 +1414,12 @@ function App({ initialUser = null }) {
+ 
+           {/* ═══ SETTINGS TAB ═════════════════════════════════════════════════ */}
+           {activeTab === 'settings' && (
+-            <div className="fade-in" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
++            <div className="fade-in" style={{ display: 'flex', flexDirection: 'column', minHeight: 'calc(100vh - 160px)' }}>
+               <div className="tool-header">
+                 <h1 className="tool-title">Account & Preferences</h1>
+                 <p className="tool-desc">Manage your workspace settings and profile.</p>
+               </div>
+-              <div style={{ flex: 1, overflowY: 'auto', background: 'var(--bg-secondary)', borderRadius: '8px', border: '1px solid var(--border-color)', padding: '20px' }}>
++              <div style={{ flex: 1, minHeight: '400px', overflowY: 'auto', background: 'var(--bg-secondary)', borderRadius: '8px', border: '1px solid var(--border-color)', padding: '20px' }}>
+                 <div className="viz-empty-state" style={{ padding: '60px 20px', border: 'none' }}>
+                   <img src={undrawDeveloper} alt="Developer Avatar" style={{ width: '220px', marginBottom: '20px', filter: 'drop-shadow(0 10px 15px rgba(27, 111, 235, 0.1))', animation: 'float 6s ease-in-out infinite' }} />
+                   <h3>Preferences Coming Soon</h3>

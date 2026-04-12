@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environment
+venv/
+env/
+.venv/
+
+# Environment secrets — NEVER commit these
+.env
+.env.*
+!.env.example
+
+# Database file — use PostgreSQL in production
+app.db
+*.db
+
+# Test files
+test_*.py
+
+# OS
+.DS_Store
+Thumbs.db
+.vercel
+.env*.local

@@ -1,0 +1,90 @@
+# CodePilot AI - Architecture & Sequences
+
+Here are the simplified diagrams. You can copy the code blocks directly into Excalidraw using **Insert -> Mermaid**, or download the diagrams directly from this viewer.
+
+## 1. Simplified System Architecture
+
+```mermaid
+flowchart TD
+    %% Styling
+    classDef user fill:#ef4444,stroke:#b91c1c,color:#fff
+    classDef frontend fill:#3b82f6,stroke:#1d4ed8,color:#fff
+    classDef backend fill:#10b981,stroke:#047857,color:#fff
+    classDef external fill:#8b5cf6,stroke:#6d28d9,color:#fff
+    classDef database fill:#f59e0b,stroke:#b45309,color:#fff
+
+    User((User)):::user
+    
+    subgraph Client ["Frontend (Vercel)"]
+        UI["CodePilot React UI"]:::frontend
+        Viz["Python-Tutor library"]:::frontend
+    end
+
+    subgraph Server ["Backend Server (Railway)"]
+        API["FastAPI API Server"]:::backend
+        DB[("SQLite Database")]:::database
+    end
+
+    subgraph ThirdParty ["External Services"]
+        Judge0["Judge0 Sandbox"]:::external
+        Groq["Groq AI Engine"]:::external
+    end
+
+    %% Connections
+    User -->|Uses interface| UI
+    UI -->|Displays live traces| Viz
+    UI <-->|JSON REST APIs| API
+    
+    API <-->|Stores history| DB
+    API <-->|Executes code| Judge0
+    API <-->|Requests AI analysis| Groq
+```
+
+---
+
+## 2. Sequence Diagram: Code Execution
+
+```mermaid
+sequenceDiagram
+    actor Developer
+    participant UI as CodePilot UI
+    participant API as Backend (FastAPI)
+    participant Judge0 as Judge0 Engine
+    participant DB as SQLite Database
+
+    Developer->>UI: Types code & clicks "Run Code"
+    UI->>API: POST /api/execute (Code + Language)
+    
+    API->>Judge0: Sends code to secure sandbox
+    Judge0-->>API: Returns execution stdout/stderr
+    
+    API->>DB: Logs "Execution" action for user
+    API-->>UI: Returns execution output
+    
+    UI-->>Developer: Displays result in terminal
+```
+
+---
+
+## 3. Sequence Diagram: AI Chat & Search
+
+```mermaid
+sequenceDiagram
+    actor Developer
+    participant UI as CodePilot UI
+    participant API as Backend (FastAPI)
+    participant DB as SQLite Database
+    participant Groq as Groq AI Engine
+
+    Developer->>UI: Asks AI a coding question
+    UI->>API: POST /api/search (Query + Editor Context)
+    
+    API->>DB: Load active Chat Thread (LangGraph)
+    API->>Groq: Prompt + Code Context + Conversation History
+    
+    Groq-->>API: Streams AI Markdown Response
+    API->>DB: Saves updated thread memory
+    
+    API-->>UI: Returns final Markdown Answer
+    UI-->>Developer: Renders formatted response
+```

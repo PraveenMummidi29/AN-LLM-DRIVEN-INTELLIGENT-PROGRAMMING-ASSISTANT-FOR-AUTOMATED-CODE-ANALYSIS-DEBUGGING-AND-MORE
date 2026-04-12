@@ -1,0 +1,191 @@
+diff --git a/frontend/src/index.css b/frontend/src/index.css
+index 290f9f3..a172564 100644
+--- a/frontend/src/index.css
++++ b/frontend/src/index.css
+@@ -96,23 +96,26 @@
+   background: rgba(6, 10, 24, 0.55);
+ }
+ 
+-/* Custom Scrollbar */
+-::-webkit-scrollbar {
+-  width: 8px;
+-  height: 8px;
++/* Custom Scrollbar Globally */
++*::-webkit-scrollbar {
++  width: 12px;
++  height: 12px;
+ }
+ 
+-::-webkit-scrollbar-track {
+-  background: var(--bg-primary);
++*::-webkit-scrollbar-track {
++  background: transparent;
+ }
+ 
+-::-webkit-scrollbar-thumb {
+-  background: var(--bg-tertiary);
+-  border-radius: 4px;
++*::-webkit-scrollbar-thumb {
++  background-color: var(--border-color);
++  border-radius: 8px;
++  border: 3px solid transparent;
++  /* Creates padding around the thumb */
++  background-clip: padding-box;
+ }
+ 
+-::-webkit-scrollbar-thumb:hover {
+-  background: var(--text-secondary);
++*::-webkit-scrollbar-thumb:hover {
++  background-color: var(--text-secondary);
+ }
+ 
+ body {
+@@ -140,9 +143,8 @@ body {
+ 
+ #root {
+   display: flex;
+-  height: 100vh;
++  min-height: 100vh;
+   width: 100vw;
+-  overflow: auto;
+   flex-direction: column;
+ }
+ 
+@@ -150,6 +152,7 @@ body {
+ .app-container {
+   display: flex;
+   flex-direction: column;
++  min-height: 100vh;
+   height: 100vh;
+   width: 100%;
+   background: transparent;
+@@ -281,6 +284,7 @@ body {
+   display: flex;
+   flex: 1;
+   overflow: hidden;
++  min-height: 0;
+ }
+ 
+ .sidebar {
+@@ -302,6 +306,7 @@ body {
+   padding: 0 10px;
+   gap: 6px;
+   flex: 1;
++  overflow-y: auto;
+ }
+ 
+ .sidebar-bottom {
+@@ -503,8 +508,10 @@ body {
+   flex-direction: column;
+   padding: 20px 32px;
+   overflow-y: auto;
++  overflow-x: hidden;
+   position: relative;
+   background: transparent;
++  min-height: 0;
+ }
+ 
+ .tool-header,
+@@ -555,7 +562,8 @@ body {
+   border-radius: 12px;
+   display: flex;
+   flex-direction: column;
+-  overflow: hidden;
++  overflow: visible;
++  overflow-x: hidden;
+   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.04);
+   transition: transform 0.3s ease, box-shadow 0.3s ease;
+ }
+@@ -642,20 +650,21 @@ body {
+ 
+ .code-editor-area {
+   flex: 1;
++  min-height: 280px;
+   padding: 15px;
+   font-family: 'Fira Code', monospace;
+   font-size: 0.9rem;
+   line-height: 1.6;
+   color: var(--code-text);
+-  /* Darker text for dark mode code */
+   width: 100%;
+   border: none;
+-  resize: none;
++  resize: vertical;
+   outline: none;
+   background: var(--code-bg);
+   white-space: pre;
+   overflow-wrap: normal;
+   overflow-x: auto;
++  overflow-y: auto;
+ }
+ 
+ .logic-bridge {
+@@ -714,11 +723,11 @@ body {
+ }
+ 
+ .fidelity-slider {
+-  width: 100%;
++  width: calc(100% - 12px);
++  margin: 0 6px 8px 6px;
+   height: 4px;
+   background: var(--accent-primary);
+   position: relative;
+-  margin-bottom: 8px;
+   border-radius: 2px;
+ }
+ 
+@@ -737,13 +746,32 @@ body {
+ }
+ 
+ .fidelity-labels {
+-  display: flex;
+-  justify-content: space-between;
+-  font-size: 0.6rem;
++  position: relative;
++  height: 16px;
++  font-size: 0.65rem;
+   color: var(--text-secondary);
+   margin-bottom: 30px;
+ }
+ 
++.fidelity-labels span:nth-child(1) {
++  position: absolute;
++  left: 0;
++  cursor: pointer;
++}
++
++.fidelity-labels span:nth-child(2) {
++  position: absolute;
++  left: 50%;
++  transform: translateX(-50%);
++  cursor: pointer;
++}
++
++.fidelity-labels span:nth-child(3) {
++  position: absolute;
++  right: 0;
++  cursor: pointer;
++}
++
+ .btn-reconvert {
+   background-color: var(--accent-primary);
+   border: none;
+@@ -1018,7 +1046,7 @@ body {
+ .viz-container-premium {
+   background: radial-gradient(circle at center, var(--viz-gradient-start) 0%, var(--viz-gradient-end) 100%);
+   position: relative;
+-  overflow: hidden;
++  overflow: visible;
+   border-radius: 12px;
+ }
+ 
+@@ -1039,7 +1067,8 @@ body {
+   border: 1px solid var(--border-color);
+   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.03);
+   border-radius: 16px;
+-  overflow: hidden;
++  overflow: visible;
++  overflow-x: hidden;
+   position: relative;
+   z-index: 1;
+   transition: transform 0.3s ease, box-shadow 0.3s ease;
